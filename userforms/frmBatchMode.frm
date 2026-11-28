@@ -74,6 +74,18 @@ Public Sub InitDialog(ByVal dialogTitle As String, _
     ApplyTheme
 End Sub
 
+' PDF 转换选项复用范围选择的卡片、主题与确认/取消交互。
+Public Sub InitPdfOptions(ByVal dialogTitle As String)
+    InitDialog dialogTitle, "1"
+    m_LblPrompt.Caption = "请选择 PDF 转换方式："
+    m_Titles(1).Caption = "所见即所得（推荐）"
+    m_Descs(1).Caption = "锁定全部域，不刷新目录/编号/交叉引用，导出后恢复"
+    m_Titles(2).Caption = "仅刷新页码"
+    m_Descs(2).Caption = "仅更新目录页码，保留目录排版与文本"
+    m_Titles(3).Caption = "刷新整个目录"
+    m_Descs(3).Caption = "更新目录全部标题与页码"
+End Sub
+
 Public Property Get SelectedMode() As String
     SelectedMode = m_Result
 End Property

@@ -23,13 +23,24 @@ Option Explicit
     Private Declare PtrSafe Function FindWindow Lib "user32" Alias "FindWindowA" (ByVal lpClassName As String, ByVal lpWindowName As String) As LongPtr
     Private Declare PtrSafe Function GetWindowLong Lib "user32" Alias "GetWindowLongA" (ByVal hWnd As LongPtr, ByVal nIndex As Long) As Long
     Private Declare PtrSafe Function SetWindowLong Lib "user32" Alias "SetWindowLongA" (ByVal hWnd As LongPtr, ByVal nIndex As Long, ByVal dwNewLong As Long) As Long
+    Private Declare PtrSafe Function SetWindowPos Lib "user32" (ByVal hWnd As LongPtr, ByVal hWndInsertAfter As LongPtr, ByVal X As Long, ByVal Y As Long, ByVal cx As Long, ByVal cy As Long, ByVal uFlags As Long) As Long
 #Else
     Private Declare Function FindWindow Lib "user32" Alias "FindWindowA" (ByVal lpClassName As String, ByVal lpWindowName As String) As Long
     Private Declare Function GetWindowLong Lib "user32" Alias "GetWindowLongA" (ByVal hWnd As Long, ByVal nIndex As Long) As Long
     Private Declare Function SetWindowLong Lib "user32" Alias "SetWindowLongA" (ByVal hWnd As Long, ByVal nIndex As Long, ByVal dwNewLong As Long) As Long
+    Private Declare Function SetWindowPos Lib "user32" (ByVal hWnd As Long, ByVal hWndInsertAfter As Long, ByVal X As Long, ByVal Y As Long, ByVal cx As Long, ByVal cy As Long, ByVal uFlags As Long) As Long
 #End If
 
 Private Const GWL_STYLE As Long = -16
+Private Const GWL_EXSTYLE As Long = -20
+Private Const WS_EX_WINDOWEDGE As Long = &H100
+Private Const WS_EX_CLIENTEDGE As Long = &H200
+Private Const WS_EX_STATICEDGE As Long = &H20000
+Private Const SWP_NOSIZE As Long = &H1
+Private Const SWP_NOMOVE As Long = &H2
+Private Const SWP_NOZORDER As Long = &H4
+Private Const SWP_NOACTIVATE As Long = &H10
+Private Const SWP_FRAMECHANGED As Long = &H20
 Private Const WS_THICKFRAME As Long = &H40000
 Private Const WS_MAXIMIZEBOX As Long = &H10000
 Private Const WS_MINIMIZEBOX As Long = &H20000
@@ -58,6 +69,12 @@ Private m_BgListHeader As MSForms.Label
 Private m_LblListHeader As MSForms.Label
 Private m_LblListCount As MSForms.Label
 Private WithEvents m_FrmList As MSForms.Frame
+Private WithEvents m_ScrollTrack As MSForms.Label
+Private WithEvents m_ScrollThumb As MSForms.Label
+Private m_ScrollMax As Single
+Private m_ThumbDragging As Boolean
+Private m_ThumbDragY As Single
+Private m_WheelRemainder As Long
 
 Private m_BgDetailCard As MSForms.Label
 Private m_BgCategory As MSForms.Label
@@ -78,6 +95,8 @@ Private m_LblHint3 As MSForms.Label
 
 Private Sub UserForm_Initialize()
     Me.Caption = "宏管理器"
+    Me.BorderStyle = fmBorderStyleNone
+    Me.SpecialEffect = fmSpecialEffectFlat
     Me.Width = 548
     Me.Height = 380
 
@@ -100,6 +119,16 @@ End Sub
 Private Sub UserForm_Activate()
     MakeFormResizable
     ApplyTheme
+    AttachMacroListWheel Me, Me.Caption
+End Sub
+
+Private Sub UserForm_Deactivate()
+    DetachMacroListWheel
+    m_ThumbDragging = False
+End Sub
+
+Private Sub UserForm_Terminate()
+    DetachMacroListWheel
 End Sub
 
 Private Sub EnsureExtraControls()
@@ -111,6 +140,8 @@ Private Sub EnsureExtraControls()
     Set m_LblListHeader = EnsureLabel("lblListHeader")
     Set m_LblListCount = EnsureLabel("lblListCount")
     Set m_FrmList = EnsureFrame("frmMacroRows")
+    Set m_ScrollTrack = m_FrmList.Controls.Add("Forms.Label.1", "listScrollTrack", True)
+    Set m_ScrollThumb = m_FrmList.Controls.Add("Forms.Label.1", "listScrollThumb", True)
 
     Set m_BgDetailCard = EnsureLabel("bgDetailCard")
     Set m_BgCategory = EnsureLabel("bgCategory")
@@ -163,6 +194,7 @@ Private Sub ConfigureStaticControls()
         .Font.Name = ThemeIconFontName()
         .Font.Size = 9
         .ControlTipText = "搜索功能"
+        .Visible = False
     End With
 
     With Me.txtSearch
@@ -220,6 +252,21 @@ Private Sub ConfigureStaticControls()
         .BorderStyle = fmBorderStyleSingle
         .SpecialEffect = fmSpecialEffectFlat
         .ScrollBars = fmScrollBarsNone
+    End With
+
+    With m_ScrollTrack
+        .Caption = vbNullString
+        .BackStyle = fmBackStyleOpaque
+        .BorderStyle = fmBorderStyleNone
+        .SpecialEffect = fmSpecialEffectFlat
+        .Visible = False
+    End With
+    With m_ScrollThumb
+        .Caption = vbNullString
+        .BackStyle = fmBackStyleOpaque
+        .BorderStyle = fmBorderStyleNone
+        .SpecialEffect = fmSpecialEffectFlat
+        .Visible = False
     End With
 
     With m_BgCategory
@@ -378,6 +425,8 @@ Public Sub ApplyTheme()
     End If
 
     StyleFlatCard m_BgDetailCard
+    m_ScrollTrack.BackColor = ThemeCanvasColor()
+    m_ScrollThumb.BackColor = ThemeTextMutedColor()
     With m_BgCategory
         .BackColor = ThemeHoverFillColor()
         .BorderColor = ThemeBorderColor()
@@ -482,12 +531,20 @@ End Sub
 Private Sub MakeFormResizable()
     Dim hWnd As LongPtr
     Dim iStyle As Long
+    Dim exStyle As Long
 
     hWnd = FindWindow("ThunderDFrame", Me.Caption)
     If hWnd = 0 Then Exit Sub
     iStyle = GetWindowLong(hWnd, GWL_STYLE)
     iStyle = iStyle Or WS_THICKFRAME Or WS_MAXIMIZEBOX Or WS_MINIMIZEBOX
     SetWindowLong hWnd, GWL_STYLE, iStyle
+
+    ' 清除旧式立体边缘，保留标题栏与缩放；重新计算非客户区以去掉残留黑线。
+    exStyle = GetWindowLong(hWnd, GWL_EXSTYLE)
+    exStyle = exStyle And Not (WS_EX_WINDOWEDGE Or WS_EX_CLIENTEDGE Or WS_EX_STATICEDGE)
+    SetWindowLong hWnd, GWL_EXSTYLE, exStyle
+    SetWindowPos hWnd, 0, 0, 0, 0, 0, _
+                 SWP_NOMOVE Or SWP_NOSIZE Or SWP_NOZORDER Or SWP_NOACTIVATE Or SWP_FRAMECHANGED
 End Sub
 
 Private Sub UserForm_Resize()
@@ -524,7 +581,7 @@ Private Sub LayoutControls()
     If w < 380 Then w = 380
     If h < 250 Then h = 250
 
-    ' 顶部搜索栏（框内左放大镜 + 占位符对齐列表左边线）
+    ' 紧凑文字搜索栏，输入文字与占位符使用相同内边距。
     refreshW = 62
     m_FlatRefresh.MoveTo w - pad - refreshW, pad, refreshW, 24
 
@@ -534,8 +591,8 @@ Private Sub LayoutControls()
     m_BgSearch.Move searchLeft, pad, searchW, 24
     m_LblSearchIcon.Move searchLeft + 8, pad + 6, 12, 12
     m_FlatClear.MoveTo searchLeft + searchW - 22, pad + 3, 18, 18
-    Me.txtSearch.Move searchLeft + 25, pad + 5.5, searchW - 50, 14
-    m_LblPlaceholder.Move searchLeft + 25, pad + 5.5, searchW - 50, 14
+    Me.txtSearch.Move searchLeft + 8, pad + 5.5, searchW - 33, 14
+    m_LblPlaceholder.Move searchLeft + 8, pad + 5.5, searchW - 33, 14
 
     ' 双栏内容区（左列表与右卡片底边完全齐平）
     contentTop = pad + 34
@@ -586,12 +643,12 @@ Private Sub LayoutControls()
         m_LblHint1.Move pad, barTop + 5.5, 96, 13
         keyX = pad + 96
         m_BgKeyEnter.Move keyX, barTop + 3.5, 34, 16
-        m_LblKeyEnter.Move keyX + 1, barTop + 5, 32, 12
+        CenterKeyLabel m_LblKeyEnter, m_BgKeyEnter
         keyX = keyX + 37
         m_LblHint2.Move keyX, barTop + 5.5, 27, 13
         keyX = keyX + 27
         m_BgKeyEsc.Move keyX, barTop + 3.5, 26, 16
-        m_LblKeyEsc.Move keyX + 1, barTop + 5, 24, 12
+        CenterKeyLabel m_LblKeyEsc, m_BgKeyEsc
         keyX = keyX + 29
         m_LblHint3.Move keyX, barTop + 5.5, 24, 13
 
@@ -645,45 +702,120 @@ Private Sub LayoutControls()
     On Error GoTo 0
 End Sub
 
+Private Sub CenterKeyLabel(ByVal label As MSForms.Label, ByVal keycap As MSForms.Label)
+    Dim textH As Single
+    label.WordWrap = False
+    label.AutoSize = True
+    textH = label.Height
+    label.AutoSize = False
+    label.Move keycap.Left + 1, keycap.Top + (keycap.Height - textH) / 2, keycap.Width - 2, textH
+End Sub
+
 Private Sub UpdateScrollAreaAndRowWidths()
     Dim countRows As Long
     Dim neededH As Single
-    Dim needsScroll As Boolean
     Dim rowW As Single
     Dim rowItem As clsMacroListRow
 
-    On Error Resume Next
-    If m_MacroRows Is Nothing Then
-        countRows = 0
-    Else
-        countRows = m_MacroRows.Count
-    End If
-
-    If countRows > 0 Then
-        neededH = 4 + countRows * MACRO_ROW_STEP + 2
-    Else
-        neededH = 0
-    End If
-
-    needsScroll = (neededH > m_FrmList.InsideHeight)
-    If needsScroll Then
+    If m_MacroRows Is Nothing Then Exit Sub
+    countRows = m_MacroRows.Count
+    neededH = 4 + countRows * MACRO_ROW_STEP + 2
+    m_FrmList.ScrollBars = fmScrollBarsNone
+    m_ScrollMax = neededH - m_FrmList.InsideHeight
+    If m_ScrollMax < 0 Then m_ScrollMax = 0
+    If m_ScrollMax > 0 Then
         m_FrmList.ScrollHeight = neededH
-        m_FrmList.ScrollBars = fmScrollBarsVertical
-        rowW = m_FrmList.InsideWidth - 20
+        rowW = m_FrmList.InsideWidth - 18
     Else
-        m_FrmList.ScrollHeight = 0
-        m_FrmList.ScrollBars = fmScrollBarsNone
         m_FrmList.ScrollTop = 0
+        m_FrmList.ScrollHeight = m_FrmList.InsideHeight
         rowW = m_FrmList.InsideWidth - 8
     End If
-
     If rowW < 40 Then rowW = 40
-    If Not m_MacroRows Is Nothing Then
-        For Each rowItem In m_MacroRows
-            rowItem.ResizeWidth rowW
-        Next rowItem
+    For Each rowItem In m_MacroRows
+        rowItem.ResizeWidth rowW
+    Next rowItem
+    m_ScrollTrack.Move m_FrmList.InsideWidth - 10, m_FrmList.ScrollTop + 4, 7, m_FrmList.InsideHeight - 8
+    SetListScrollTop m_FrmList.ScrollTop
+End Sub
+
+Private Sub UpdateScrollThumb()
+    Dim thumbH As Single
+    Dim travel As Single
+    m_ScrollTrack.Visible = (m_ScrollMax > 0)
+    m_ScrollThumb.Visible = (m_ScrollMax > 0)
+    If m_ScrollMax <= 0 Then Exit Sub
+    m_ScrollTrack.Top = m_FrmList.ScrollTop + 4
+    thumbH = m_ScrollTrack.Height * m_FrmList.InsideHeight / (m_FrmList.InsideHeight + m_ScrollMax)
+    If thumbH < 24 Then thumbH = 24
+    If thumbH > m_ScrollTrack.Height Then thumbH = m_ScrollTrack.Height
+    travel = m_ScrollTrack.Height - thumbH
+    m_ScrollThumb.Move m_ScrollTrack.Left + 1, m_ScrollTrack.Top + travel * m_FrmList.ScrollTop / m_ScrollMax, 5, thumbH
+    m_ScrollTrack.ZOrder 0
+    m_ScrollThumb.ZOrder 0
+End Sub
+
+Private Sub SetListScrollTop(ByVal value As Single)
+    If value < 0 Then value = 0
+    If value > m_ScrollMax Then value = m_ScrollMax
+    m_FrmList.ScrollTop = value
+    UpdateScrollThumb
+End Sub
+
+Public Function HandleListMouseWheel(ByVal pixelX As Long, ByVal pixelY As Long, _
+                                     ByVal clientW As Long, ByVal clientH As Long, _
+                                     ByVal delta As Long, ByVal scrollLines As Long) As Boolean
+    Dim X As Single
+    Dim Y As Single
+    Dim steps As Long
+    Dim distance As Single
+    If Not Me.Visible Or clientW <= 0 Or clientH <= 0 Then Exit Function
+    X = pixelX * Me.InsideWidth / clientW
+    Y = pixelY * Me.InsideHeight / clientH
+    If X < m_FrmList.Left Or X >= m_FrmList.Left + m_FrmList.Width Then Exit Function
+    If Y < m_FrmList.Top Or Y >= m_FrmList.Top + m_FrmList.Height Then Exit Function
+    HandleListMouseWheel = True
+    If m_ScrollMax <= 0 Or scrollLines = 0 Then Exit Function
+    m_WheelRemainder = m_WheelRemainder + delta
+    steps = Fix(m_WheelRemainder / 120)
+    m_WheelRemainder = m_WheelRemainder - steps * 120
+    If steps = 0 Then Exit Function
+    If scrollLines = -1 Then
+        distance = m_FrmList.InsideHeight - MACRO_ROW_STEP
+    Else
+        distance = MACRO_ROW_STEP * scrollLines
     End If
-    On Error GoTo 0
+    SetListScrollTop m_FrmList.ScrollTop - steps * distance
+End Function
+
+Private Sub m_ScrollTrack_MouseDown(ByVal Button As Integer, ByVal Shift As Integer, ByVal X As Single, ByVal Y As Single)
+    If Button <> 1 Or m_ScrollMax <= 0 Then Exit Sub
+    If m_ScrollTrack.Top + Y < m_ScrollThumb.Top Then
+        SetListScrollTop m_FrmList.ScrollTop - m_FrmList.InsideHeight + MACRO_ROW_STEP
+    Else
+        SetListScrollTop m_FrmList.ScrollTop + m_FrmList.InsideHeight - MACRO_ROW_STEP
+    End If
+End Sub
+
+Private Sub m_ScrollThumb_MouseDown(ByVal Button As Integer, ByVal Shift As Integer, ByVal X As Single, ByVal Y As Single)
+    If Button <> 1 Then Exit Sub
+    m_ThumbDragging = True
+    m_ThumbDragY = Y
+    m_ScrollThumb.BackColor = ThemeAccentColor()
+End Sub
+
+Private Sub m_ScrollThumb_MouseMove(ByVal Button As Integer, ByVal Shift As Integer, ByVal X As Single, ByVal Y As Single)
+    Dim travel As Single
+    SetHandCursor
+    If Not m_ThumbDragging Or (Button And 1) = 0 Then Exit Sub
+    travel = m_ScrollTrack.Height - m_ScrollThumb.Height
+    If travel <= 0 Then Exit Sub
+    SetListScrollTop (m_ScrollThumb.Top - m_ScrollTrack.Top + Y - m_ThumbDragY) * m_ScrollMax / travel
+End Sub
+
+Private Sub m_ScrollThumb_MouseUp(ByVal Button As Integer, ByVal Shift As Integer, ByVal X As Single, ByVal Y As Single)
+    m_ThumbDragging = False
+    m_ScrollThumb.BackColor = ThemeTextMutedColor()
 End Sub
 
 Private Sub UpdateDetailBadgeSize(ByVal maxWidth As Single)
@@ -845,7 +977,9 @@ Private Sub ClearMacroRows()
     End If
     If Not m_FrmList Is Nothing Then
         For i = m_FrmList.Controls.Count - 1 To 0 Step -1
-            m_FrmList.Controls.Remove m_FrmList.Controls(i).Name
+            If Left$(m_FrmList.Controls(i).Name, 3) = "row" Then
+                m_FrmList.Controls.Remove m_FrmList.Controls(i).Name
+            End If
         Next i
     End If
     On Error GoTo 0
@@ -862,6 +996,9 @@ Private Sub RefreshList(ByVal keyword As String)
     Dim rowItem As clsMacroListRow
     Dim rowW As Single
 
+    m_WheelRemainder = 0
+    m_ThumbDragging = False
+    m_FrmList.ScrollTop = 0
     Me.lstMacros.Clear
     ClearMacroRows
 
@@ -942,13 +1079,13 @@ Private Sub SelectRowIndex(ByVal idx As Long)
     End If
 
     On Error Resume Next
-    If m_FrmList.ScrollBars = fmScrollBarsVertical Then
+    If m_ScrollMax > 0 Then
         rowTop = 4 + idx * MACRO_ROW_STEP
         rowBottom = rowTop + MACRO_ROW_HEIGHT
         If rowTop < m_FrmList.ScrollTop Then
-            m_FrmList.ScrollTop = rowTop - 4
+            SetListScrollTop rowTop - 4
         ElseIf rowBottom > m_FrmList.ScrollTop + m_FrmList.InsideHeight Then
-            m_FrmList.ScrollTop = rowBottom - m_FrmList.InsideHeight + 4
+            SetListScrollTop rowBottom - m_FrmList.InsideHeight + 4
         End If
     End If
     On Error GoTo 0
@@ -1018,10 +1155,14 @@ Private Sub btnRun_Click()
         Exit Sub
     End If
     On Error GoTo ErrH
+    DetachMacroListWheel
     Application.Run Me.lstMacros.List(Me.lstMacros.ListIndex, 0)
+RestoreWheel:
+    If Me.Visible Then AttachMacroListWheel Me, Me.Caption
     Exit Sub
 ErrH:
     MsgBox "运行出错：" & Err.Description, vbCritical
+    Resume RestoreWheel
 End Sub
 
 Private Sub btnClose_Click()
@@ -1029,6 +1170,8 @@ Private Sub btnClose_Click()
 End Sub
 
 Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    DetachMacroListWheel
+    m_ThumbDragging = False
     ClearMacroRows
     ClearHoverButtons m_HoverButtons
     Set m_FlatClear = Nothing
@@ -1037,5 +1180,7 @@ Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
     Set m_FlatRun = Nothing
     Set m_LblSearchIcon = Nothing
     Set m_LblPlaceholder = Nothing
+    Set m_ScrollTrack = Nothing
+    Set m_ScrollThumb = Nothing
     Set m_FrmList = Nothing
 End Sub

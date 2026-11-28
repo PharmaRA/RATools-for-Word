@@ -157,6 +157,25 @@ End Function
 
 ' ==================== 转换选项选择对话框 ====================
 Private Function ChooseConvertOption(ByVal dialogTitle As String) As String
+    Dim dlg As Object
+
+    On Error GoTo FallbackInputBox
+    Set dlg = VBA.UserForms.Add("frmBatchMode")
+    dlg.InitPdfOptions dialogTitle
+    dlg.Show vbModal
+    ChooseConvertOption = dlg.SelectedMode
+    Unload dlg
+    Exit Function
+
+FallbackInputBox:
+    On Error Resume Next
+    If Not dlg Is Nothing Then Unload dlg
+    On Error GoTo 0
+    ChooseConvertOption = ChooseConvertOptionLegacy(dialogTitle)
+End Function
+
+' 与范围选择保持一致：仅导入宏、缺少窗体时使用原生输入框。
+Private Function ChooseConvertOptionLegacy(ByVal dialogTitle As String) As String
     Dim answer As String
 
     answer = InputBox("请输入 PDF 转换选项序号：" & vbCrLf & vbCrLf & _
@@ -166,9 +185,9 @@ Private Function ChooseConvertOption(ByVal dialogTitle As String) As String
                       dialogTitle, CONVERT_OPT_WYSIWYG)
 
     If StrPtr(answer) = 0 Then
-        ChooseConvertOption = ""
+        ChooseConvertOptionLegacy = ""
     Else
-        ChooseConvertOption = Trim$(answer)
+        ChooseConvertOptionLegacy = Trim$(answer)
     End If
 End Function
 
