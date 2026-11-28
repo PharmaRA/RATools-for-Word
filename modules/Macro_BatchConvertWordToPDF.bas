@@ -10,7 +10,6 @@ Option Explicit
 ' ==========================================
 
 Private Const DIALOG_TITLE As String = "Word≈˙¡ø◊™PDF"
-Private Const LOG_SEPARATOR As String = "--------------------------------------------------"
 
 ' ◊™ªª—°œÓ–Ú∫≈≥£¡ø
 Private Const CONVERT_OPT_WYSIWYG As String = "1"     ' À˘º˚º¥À˘µ√£®À¯∂®»´≤ø”Úµº≥ˆ£¨Õ∆ºˆ£©
@@ -20,7 +19,7 @@ Private Const CONVERT_OPT_FULL_TOC As String = "3"    ' À¢–¬’˚∏ˆƒø¬º£®∏¸–¬±ÍÃ‚+“
 ' ª·ª∞…œœ¬Œƒ£∫“ª¥Œ≈˙¡ø◊™ªªµƒ»´≤ø◊¥Ã¨
 Private Type ConvertSession
     fso As Object
-    processLog As String
+    reportRows As Collection
     lastOutputPath As String
     cloudOutputFolder As String
     cloudOutputChosen As Boolean
@@ -39,7 +38,7 @@ Sub BatchConvertWordToPDF()
     Dim folderPath As String
     Dim fileList As Collection
     Dim i As Long
-    Dim reportDoc As Document
+    Dim reportPath As String
     Dim viewReport As VbMsgBoxResult
     Dim optionDesc As String
 
@@ -50,7 +49,6 @@ Sub BatchConvertWordToPDF()
     End If
 
     session.updateType = 1  ' ƒ¨»œÀ˘º˚º¥À˘µ√£®À¯∂®»´≤ø”Ú£©
-    session.processLog = "°æ≈˙¡ø◊™PDF¥¶¿Ì±®∏Ê°ø" & vbCrLf & " ±º‰£∫" & Now & vbCrLf & LOG_SEPARATOR & vbCrLf
     Set session.fso = CreateObject("Scripting.FileSystemObject")
 
     ' µ⁄“ª≤Ω£∫—°‘Òƒ£ Ω
@@ -75,8 +73,6 @@ Sub BatchConvertWordToPDF()
         MsgBox " ‰»ÎŒﬁ–ß£¨«Î ‰»Î 1°¢2 ªÚ 3°£", vbExclamation, DIALOG_TITLE
         Exit Sub
     End Select
-
-    session.processLog = session.processLog & "◊™ªª—°œÓ£∫" & optionDesc & vbCrLf & LOG_SEPARATOR & vbCrLf
 
     ' µ⁄»˝≤Ω£∫∞¥ƒ£ Ω ’ºØŒƒº˛
     Select Case modeInput
@@ -135,17 +131,10 @@ Sub BatchConvertWordToPDF()
         viewReport = MsgBox("¥¶¿ÌÕÍ≥…£°" & vbCrLf & _
             "≥…π¶: " & session.successCount & " ∏ˆ" & vbCrLf & _
             " ß∞‹: " & session.failCount & " ∏ˆ" & vbCrLf & vbCrLf & _
-            " «∑Ò…˙≥…≤¢≤Èø¥œÍœ∏¥¶¿Ì±®∏Ê£ø", vbYesNo + vbQuestion, DIALOG_TITLE)
+            " «∑Ò±£¥Ê XLSX ¥¶¿Ì±®∏Ê£ø", vbYesNo + vbQuestion, DIALOG_TITLE)
         If viewReport = vbYes Then
-            Set reportDoc = Documents.Add
-            With reportDoc.Content
-                .Text = session.processLog & vbCrLf & String(50, "=") & vbCrLf & _
-                    "¥¶¿ÌÕÍ≥…£°" & vbCrLf & _
-                    "≥…π¶£∫" & session.successCount & " ∏ˆ" & vbCrLf & _
-                    " ß∞‹£∫" & session.failCount & " ∏ˆ"
-                .Font.Name = "Œ¢»Ì—≈∫⁄"
-                .Font.Size = 10
-            End With
+            reportPath = SavePdfReport(session, optionDesc)
+            If Len(reportPath) > 0 Then MsgBox "±®∏Ê“—±£¥ÊµΩ£∫" & vbCrLf & reportPath, vbInformation, DIALOG_TITLE
         End If
     End If
 
@@ -158,6 +147,13 @@ ErrorHandler:
     MsgBox "¥¶¿Ìπ˝≥Ã≥ˆ¥Ì: " & Err.Description, vbCritical, DIALOG_TITLE
     Resume Cleanup
 End Sub
+
+Private Function SavePdfReport(ByRef session As ConvertSession, ByVal optionDesc As String, _
+                               Optional ByVal outputPath As String = "") As String
+    SavePdfReport = SaveBatchXlsxReport("PDF◊™ªª±®∏Ê", _
+        "≥…π¶ " & session.successCount & "£¨ ß∞‹ " & session.failCount & "°£◊™ªª—°œÓ£∫" & optionDesc, _
+        Array("Œƒº˛√˚", "◊™ªªΩ·π˚", "Œ Ã‚’™“™", "‘¥Œƒº˛Œª÷√", "PDF  ‰≥ˆŒª÷√"), session.reportRows, outputPath)
+End Function
 
 ' ==================== ◊™ªª—°œÓ—°‘Ò∂‘ª∞øÚ ====================
 Private Function ChooseConvertOption(ByVal dialogTitle As String) As String
@@ -251,7 +247,6 @@ Private Sub ConvertActiveDocument(ByRef session As ConvertSession)
 
     session.successCount = session.successCount + 1
     session.lastOutputPath = pdfFileName
-    session.processLog = session.processLog & "[≥…π¶] " & doc.Name & " -> " & pdfFileName & " (µ±«∞Œƒµµ)" & vbCrLf
     Exit Sub
 
 ActiveDocError:
@@ -262,8 +257,6 @@ ActiveDocError:
     End If
     Application.ScreenUpdating = False
     session.failCount = session.failCount + 1
-    session.processLog = session.processLog & "[ ß∞‹] " & doc.Name & " - ‘≠“Ú: " & _
-        exportErrorDescription & vbCrLf
     MsgBox "◊™ªª ß∞‹£∫" & exportErrorDescription, vbCritical, DIALOG_TITLE
 End Sub
 
@@ -273,12 +266,14 @@ Private Sub ConvertOneFile(ByRef session As ConvertSession, ByVal filePath As St
     Dim pdfFileName As String
     Dim fileName As String
     Dim wasAlreadyOpen As Boolean
+    Dim publishedPath As String
     Dim fieldStates As Collection
     Dim exportErrorDescription As String
 
     fileName = "‘∆∂ÀŒƒµµ"
 
     On Error GoTo FileError
+    If session.reportRows Is Nothing Then Set session.reportRows = New Collection
     If Not IsWebPath(filePath) Then fileName = session.fso.GetFileName(filePath)
 
     session.processedFileCount = session.processedFileCount + 1
@@ -323,6 +318,7 @@ Private Sub ConvertOneFile(ByRef session As ConvertSession, ByVal filePath As St
 
     SafeExportAsPDF doc, pdfFileName
 
+    publishedPath = pdfFileName
     If wasAlreadyOpen Then
         If Not RestoreFieldLockStates(fieldStates) Then
             Err.Raise vbObjectError + 2301, , "PDF “—µº≥ˆ£¨µ´≤ø∑÷”Úµƒ‘≠ ºÀ¯∂®◊¥Ã¨Œﬁ∑®ª÷∏¥£¨«ÎºÏ≤ÈŒƒµµ°£"
@@ -334,7 +330,7 @@ Private Sub ConvertOneFile(ByRef session As ConvertSession, ByVal filePath As St
 
     session.successCount = session.successCount + 1
     session.lastOutputPath = pdfFileName
-    session.processLog = session.processLog & "[≥…π¶] " & fileName & " -> " & pdfFileName & vbCrLf
+    session.reportRows.Add Array(fileName, "≥…π¶", "", filePath, publishedPath)
     GoTo Finally
 
 FileError:
@@ -350,7 +346,7 @@ FileError:
     End If
     Application.ScreenUpdating = False
     session.failCount = session.failCount + 1
-    session.processLog = session.processLog & "[ ß∞‹] " & fileName & " - ‘≠“Ú: " & exportErrorDescription & vbCrLf
+    session.reportRows.Add Array(fileName, " ß∞‹", exportErrorDescription, filePath, publishedPath)
 
 Finally:
     Set doc = Nothing

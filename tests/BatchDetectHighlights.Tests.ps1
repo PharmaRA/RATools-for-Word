@@ -15,12 +15,18 @@ function Assert-Equal {
 
 $word = $null
 $doc = $null
+$fixture = $null
+$report = $null
+$fixtureRoot = Join-Path $repoRoot ('backups\highlight-report-tests-' + [guid]::NewGuid().ToString('N'))
 
 try {
     $word = Start-RAToolsWordSession
 
 
     $doc = $word.Documents.Add()
+    foreach ($name in @('Core_Files','Core_Session','Core_UI')) {
+        [void]$doc.VBProject.VBComponents.Import((Join-Path $repoRoot "modules\$name.bas"))
+    }
     $component = $doc.VBProject.VBComponents.Import($modulePath)
     $component.CodeModule.AddFromString(@'
 Public Sub RAToolsHighlightTestRunner()
@@ -58,6 +64,17 @@ Public Sub RAToolsHighlightErrorTestRunner()
         CStr(TryFindFirstHighlight(missingDocument, hit, detectionError))
     ThisDocument.Variables.Add "RAToolsHighlightExpectedError", detectionError
 End Sub
+
+Public Function HighlightReportRowProbe() As String
+    HighlightReportRowProbe = Join(InspectHighlightFile(ThisDocument.Variables("HighlightSource").Value), vbTab)
+End Function
+
+Public Function HighlightWordReportProbe() As String
+    Dim reportRows As New Collection
+    reportRows.Add InspectHighlightFile(ThisDocument.Variables("HighlightSource").Value)
+    ShowHighlightWordReport reportRows
+    HighlightWordReportProbe = ActiveDocument.Name
+End Function
 '@)
 
     function Invoke-HighlightCheck {
@@ -136,11 +153,39 @@ End Sub
         throw "Detection errors should provide an error message."
     }
 
+    $null = New-Item -ItemType Directory -Path $fixtureRoot
+    $filePath = Join-Path $fixtureRoot 'source.docx'
+    $fixture = $word.Documents.Add()
+    $fixture.Content.Text = 'highlighted'
+    $fixture.SaveAs2($filePath, 12)
+    $null = $doc.Variables.Add('HighlightSource', $filePath)
+    $doc.Activate()
+    $row = ([string]$word.Run('HighlightReportRowProbe')) -split "`t"
+    Assert-Equal '无' $row[1] 'A readable clear document must have its own status.'
+    $fixture.Range(0, 11).HighlightColorIndex = 7
+    $row = ([string]$word.Run('HighlightReportRowProbe')) -split "`t"
+    Assert-Equal 4 $row.Count 'The report must provide four fields.'
+    Assert-Equal 'source.docx' $row[0] 'The report must include the file name.'
+    Assert-Equal '包含高亮' $row[1] 'The report must include unsaved highlights in an open document.'
+    Assert-Equal '正文：highlighted' $row[2] 'The report must retain the first hit and its story.'
+    Assert-Equal $filePath $row[3] 'The report must retain the full path.'
+    Assert-Equal $false $fixture.Saved 'Inspection must preserve pending edits.'
+    $report = $word.Documents.Item([string]$word.Run('HighlightWordReportProbe'))
+    Assert-Equal $true ($report.Tables.Item(1).Cell(2,4).Range.Fields.Item(1).Code.Text.Contains('JumpToHighlightFromReport')) 'Word report must keep its jump button.'
+    $doc.Activate()
+    $doc.Variables.Item('HighlightSource').Value = Join-Path $fixtureRoot 'missing.docx'
+    $row = ([string]$word.Run('HighlightReportRowProbe')) -split "`t"
+    Assert-Equal '无法打开文件' $row[1] 'A missing file must have its own filter value.'
+    Assert-Equal $false ([string]::IsNullOrWhiteSpace($row[2])) 'A missing file must have a reason.'
+
     Write-Host "PASS BatchDetectHighlights.Tests"
 }
 finally {
+    if ($null -ne $report) { $report.Close(0) }
+    if ($null -ne $fixture) { $fixture.Close(0) }
     if ($null -ne $doc) {
         $doc.Close($false) | Out-Null
     }
     Stop-RAToolsWordSession -Word $word
+    if (Test-Path -LiteralPath $fixtureRoot) { Move-RAToolsToRecycleBin -Path $fixtureRoot -SafeRoot $repoRoot }
 }

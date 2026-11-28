@@ -208,11 +208,6 @@ function New-DocxFixture {
     return $path
 }
 
-function Get-CellText {
-    param($Table, [int]$Row, [int]$Column)
-    return ([string]$Table.Cell($Row, $Column).Range.Text).Trim([char[]]@([char]13, [char]7))
-}
-
 try {
     $null = New-Item -ItemType Directory -Path $fixtureRoot
     $word = Start-RAToolsWordSession
@@ -339,12 +334,10 @@ End Sub
 Public Function RAToolsCleanBatchProbe() As String
     Dim fileList As New Collection
     Dim path As Variant
-    Dim report As Document
     For Each path In Split(ThisDocument.Variables("RAToolsCleanProbeArgument").Value, vbLf)
         fileList.Add CStr(path)
     Next path
-    Set report = DetectCleanFiles(fileList)
-    RAToolsCleanBatchProbe = report.Name
+    RAToolsCleanBatchProbe = ExportCleanDetectionReport(fileList, ThisDocument.Variables("RAToolsCleanReportPath").Value)
 End Function
 
 Public Function RAToolsCleanMissingProbe() As String
@@ -500,7 +493,7 @@ End Function
         Complete-Scenario $probe
     }
 
-    $cleanPath = New-DocxFixture 'clean.docx'
+    $cleanPath = New-DocxFixture '=1+2.docx'
     Write-Host 'Creating real DOC and Document_Open DOCM fixtures in Word.'
     $null = Invoke-CleanProbe 'RAToolsCleanCreateFileFixtures' $fixtureRoot
     $legacyPath = Join-Path $fixtureRoot 'legacy-clean.doc'
@@ -601,28 +594,48 @@ End Function
     $alertsBefore = $word.DisplayAlerts
     $null = Invoke-CleanProbe 'RAToolsCleanStartObserver'
     $batchPaths = [string]::Join([char]10, $paths)
-    $reportName = [string](Invoke-CleanProbe 'RAToolsCleanBatchProbe' $batchPaths)
-    $report = $word.Documents.Item($reportName)
-    $table = $report.Tables.Item(1)
-    Assert-Equal ($countBefore + 1) $word.Documents.Count 'Batch should retain only its new report.'
-    Assert-Equal 5 $table.Rows.Count 'Report should contain a heading and four results.'
-    Assert-Equal 3 $table.Columns.Count 'Report columns should be path, status and reason.'
-    Assert-Equal '文件路径' (Get-CellText $table 1 1) 'Report path heading.'
-    Assert-Equal '结论' (Get-CellText $table 1 2) 'Report status heading.'
-    Assert-Equal '原因' (Get-CellText $table 1 3) 'Report reason heading.'
-    $expectedStatuses = @('Clean', '无法检测', '非 Clean', '非 Clean')
-    for ($index = 0; $index -lt $paths.Count; $index++) {
-        Assert-Equal $paths[$index] (Get-CellText $table ($index + 2) 1) 'Report path or ordering.'
-        Assert-Equal $expectedStatuses[$index] (Get-CellText $table ($index + 2) 2) 'Report status or error isolation.'
+    $reportPath = Join-Path $fixtureRoot 'clean-report.xlsx'
+    $null = $hostDoc.Variables.Add('RAToolsCleanReportPath', $reportPath)
+    Assert-Equal $reportPath ([string](Invoke-CleanProbe 'RAToolsCleanBatchProbe' $batchPaths)) 'XLSX export path.'
+    Assert-Equal $countBefore $word.Documents.Count 'Batch changed the set of open Word documents.'
+    $excel = New-Object -ComObject Excel.Application
+    $report = $null
+    try {
+        $report = $excel.Workbooks.Open($reportPath, 0, $true)
+        $sheet = $report.Worksheets.Item(1)
+        Assert-Equal 51 $report.FileFormat 'Report must be an XLSX workbook.'
+        Assert-Equal '共 4 个文件，通过 1，发现问题 2，未能检测 1' $sheet.Range('A1').Value2 'Report totals.'
+        Assert-True $sheet.AutoFilterMode 'Filter arrows are missing.'
+        $filtered = $sheet.AutoFilter.Range
+        Assert-Equal '$A$3:$D$7' $filtered.Address() 'Filter must include every result and omit the summary.'
+        $values = $filtered.Value2
+        $headings = @('文件名', '检测结果', '问题摘要', '文件位置')
+        for ($column = 1; $column -le 4; $column++) {
+            Assert-Equal $headings[$column - 1] $values[1, $column] 'Report column heading.'
+        }
+        $expectedStatuses = @('通过', '未能检测', '发现问题', '发现问题')
+        for ($index = 0; $index -lt $paths.Count; $index++) {
+            $row = $index + 2
+            Assert-Equal ([IO.Path]::GetFileName($paths[$index])) $values[$row, 1] 'Report file name.'
+            Assert-Equal $expectedStatuses[$index] $values[$row, 2] 'Report status.'
+            Assert-Equal $paths[$index] $values[$row, 4] 'Report full path.'
+        }
+        Assert-Equal $false $sheet.Range('A4').HasFormula 'File names must be literal text.'
+        Assert-True ($values[3, 3].Contains('无法打开文档')) 'Missing file has no error summary.'
+        foreach ($reason in @('存在修订', '存在批注', '修订跟踪仍开启')) {
+            Assert-True ($values[4, 3].Contains($reason)) "Report omitted <$reason>."
+        }
+        $null = $filtered.AutoFilter(2, '发现问题')
+        for ($index = 0; $index -lt $paths.Count; $index++) {
+            $visible = -not $sheet.Rows.Item($index + 4).Hidden
+            Assert-Equal ($expectedStatuses[$index] -eq '发现问题') $visible 'Status filter visibility.'
+        }
     }
-    $dirtyReason = Get-CellText $table 4 3
-    foreach ($reason in @('存在修订', '存在批注', '修订跟踪仍开启')) {
-        Assert-True ($dirtyReason.Contains($reason)) "Report omitted <$reason>."
+    finally {
+        if ($null -ne $report) { $report.Close($false) }
+        $excel.Quit()
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($excel)
     }
-    $reportText = [string]$report.Content.Text
-    Assert-True ($reportText.Contains('共 4 个文件；Clean 1；非 Clean 2；无法检测 1')) 'Report totals are incorrect.'
-    Assert-Equal $false ([bool]$report.Saved) 'The report should remain open and unsaved.'
-    Assert-Equal $false ([bool]$report.TrackRevisions) 'The report should not accumulate revisions.'
     Assert-Equal $updatingBefore $word.ScreenUpdating 'Batch changed ScreenUpdating.'
     Assert-Equal $alertsBefore $word.DisplayAlerts 'Batch changed DisplayAlerts.'
     Assert-SourceUnchanged $before $existing 'Batch detection'

@@ -12,7 +12,7 @@ Public Sub BatchDetectCleanVersions()
     Dim folderPath As String
     Dim targetFiles As Collection
     Dim result As Variant
-    Dim reportDoc As Document
+    Dim reportPath As String
     Dim messageStyle As VbMsgBoxStyle
 
     On Error GoTo Failed
@@ -52,8 +52,8 @@ Public Sub BatchDetectCleanVersions()
         Exit Sub
     End If
 
-    Set reportDoc = DetectCleanFiles(targetFiles)
-    reportDoc.Activate
+    reportPath = ExportCleanDetectionReport(targetFiles)
+    If Len(reportPath) > 0 Then MsgBox "报告已保存到：" & vbCrLf & reportPath, vbInformation, DIALOG_TITLE
     Exit Sub
 
 Failed:
@@ -61,7 +61,7 @@ Failed:
 End Sub
 
 ' 每份结果独立存储；报告创建在检测之后，避免把报告作为源文档处理。
-Private Function DetectCleanFiles(ByVal targetFiles As Collection) As Document
+Private Function DetectCleanFiles(ByVal targetFiles As Collection) As Collection
     Dim results As New Collection
     Dim fileIndex As Long
     Dim previousUpdating As Boolean
@@ -82,7 +82,7 @@ Private Function DetectCleanFiles(ByVal targetFiles As Collection) As Document
         results.Add InspectCleanFile(CStr(targetFiles(fileIndex)))
     Next fileIndex
 
-    Set DetectCleanFiles = CreateCleanDetectionReport(results)
+    Set DetectCleanFiles = results
     GoTo Finish
 
 Failed:
@@ -263,43 +263,96 @@ Private Sub AppendCleanReason(ByRef reasons As String, ByVal reason As String)
     reasons = reasons & reason
 End Sub
 
-Private Function CreateCleanDetectionReport(ByVal results As Collection) As Document
-    Dim reportDoc As Document
-    Dim tbl As Table
+Private Function ExportCleanDetectionReport(ByVal targetFiles As Collection, _
+                                           Optional ByVal outputPath As String = "") As String
+    Const xlWBATWorksheet As Long = -4167
+    Const xlOpenXMLWorkbook As Long = 51
+    Dim excelApp As Object
+    Dim workbook As Object
+    Dim selectedPath As Variant
+    Dim results As Collection
+    Dim failureDescription As String
+
+    On Error GoTo Failed
+    Set excelApp = CreateObject("Excel.Application")
+    If Len(outputPath) = 0 Then
+        excelApp.Visible = True
+        selectedPath = excelApp.GetSaveAsFilename( _
+            "Clean版本检测报告_" & Format$(Now, "yyyymmdd_hhnnss") & ".xlsx", _
+            "Excel 工作簿 (*.xlsx),*.xlsx", 1, "保存 Clean 版本检测报告")
+        If VarType(selectedPath) = vbBoolean Then GoTo Finish
+        outputPath = CStr(selectedPath)
+        If LCase$(Right$(outputPath, 5)) <> ".xlsx" Then outputPath = outputPath & ".xlsx"
+    End If
+
+    Set results = DetectCleanFiles(targetFiles)
+    Set workbook = excelApp.Workbooks.Add(xlWBATWorksheet)
+    WriteCleanDetectionSheet workbook.Worksheets(1), results
+    workbook.SaveAs outputPath, xlOpenXMLWorkbook
+    ExportCleanDetectionReport = outputPath
+
+Finish:
+    On Error Resume Next
+    If Not workbook Is Nothing Then workbook.Close False
+    If Not excelApp Is Nothing Then excelApp.Quit
+    On Error GoTo 0
+    If Len(failureDescription) > 0 Then Err.Raise vbObjectError + 1, DIALOG_TITLE, failureDescription
+    Exit Function
+
+Failed:
+    failureDescription = "导出 XLSX 报告失败：" & Err.Description
+    If excelApp Is Nothing Then failureDescription = "无法启动 Microsoft Excel，请确认已安装桌面版 Excel。"
+    Resume Finish
+End Function
+
+Private Sub WriteCleanDetectionSheet(ByVal sheet As Object, ByVal results As Collection)
+    Dim cells() As Variant
+    Dim detailRange As Object
     Dim entry As Variant
+    Dim filePath As String
     Dim rowIndex As Long
     Dim cleanCount As Long
     Dim notCleanCount As Long
     Dim unknownCount As Long
 
-    For Each entry In results
-        Select Case entry(1)
-            Case STATUS_CLEAN: cleanCount = cleanCount + 1
-            Case STATUS_NOT_CLEAN: notCleanCount = notCleanCount + 1
-            Case Else: unknownCount = unknownCount + 1
-        End Select
-    Next entry
-
-    Set reportDoc = Application.Documents.Add
-    reportDoc.TrackRevisions = False
-    reportDoc.Content.Text = "Clean 版本批量检测报告" & vbCr & _
-        "判定条件：无修订、无批注且修订跟踪关闭。高亮不纳入判定。" & vbCr & _
-        "共 " & results.Count & " 个文件；Clean " & cleanCount & _
-        "；非 Clean " & notCleanCount & "；无法检测 " & unknownCount & "。" & vbCr & _
-        "已打开的文档检测当前内容；其余文件只读打开。源文档不修改、不保存。" & vbCr
-
-    Set tbl = reportDoc.Tables.Add(reportDoc.Range(reportDoc.Content.End - 1, _
-        reportDoc.Content.End - 1), results.Count + 1, 3)
-    tbl.Cell(1, 1).Range.Text = "文件路径"
-    tbl.Cell(1, 2).Range.Text = "结论"
-    tbl.Cell(1, 3).Range.Text = "原因"
+    ReDim cells(1 To results.Count + 1, 1 To 4)
+    cells(1, 1) = "文件名"
+    cells(1, 2) = "检测结果"
+    cells(1, 3) = "问题摘要"
+    cells(1, 4) = "文件位置"
     rowIndex = 1
     For Each entry In results
         rowIndex = rowIndex + 1
-        tbl.Cell(rowIndex, 1).Range.Text = CStr(entry(0))
-        tbl.Cell(rowIndex, 2).Range.Text = CStr(entry(1))
-        tbl.Cell(rowIndex, 3).Range.Text = CStr(entry(2))
+        filePath = CStr(entry(0))
+        cells(rowIndex, 1) = Mid$(filePath, InStrRev(Replace(filePath, "/", "\"), "\") + 1)
+        Select Case entry(1)
+            Case STATUS_CLEAN
+                cells(rowIndex, 2) = "通过"
+                cleanCount = cleanCount + 1
+            Case STATUS_NOT_CLEAN
+                cells(rowIndex, 2) = "发现问题"
+                notCleanCount = notCleanCount + 1
+            Case Else
+                cells(rowIndex, 2) = "未能检测"
+                unknownCount = unknownCount + 1
+        End Select
+        cells(rowIndex, 3) = CStr(entry(2))
+        cells(rowIndex, 4) = filePath
     Next entry
-    tbl.AutoFitBehavior wdAutoFitWindow
-    Set CreateCleanDetectionReport = reportDoc
-End Function
+
+    sheet.Name = "检测报告"
+    sheet.Range("A1:D1").Merge
+    sheet.Range("A1").Value2 = "共 " & results.Count & " 个文件，通过 " & cleanCount & _
+        "，发现问题 " & notCleanCount & "，未能检测 " & unknownCount
+    Set detailRange = sheet.Range("A3").Resize(rowIndex, 4)
+    detailRange.NumberFormat = "@"
+    detailRange.Value2 = cells
+    detailRange.Rows(1).Font.Bold = True
+    detailRange.AutoFilter
+    sheet.Columns("A").ColumnWidth = 32
+    sheet.Columns("B").ColumnWidth = 16
+    sheet.Columns("C").ColumnWidth = 44
+    sheet.Columns("D").ColumnWidth = 60
+    detailRange.WrapText = True
+    detailRange.Rows.AutoFit
+End Sub

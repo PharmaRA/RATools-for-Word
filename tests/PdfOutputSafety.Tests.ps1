@@ -40,12 +40,14 @@ Public Function PdfCollisionProbe() As String
     Set target = Documents.Open("$root\Report.doc", Visible:=False)
     target.Activate
     ConvertActiveDocument session
+    Dim firstOutput As String
+    firstOutput = session.lastOutputPath
     target.Close wdDoNotSaveChanges
     Set target = Documents.Open("$root\Report.docx", Visible:=False)
     target.Activate
     ConvertActiveDocument session
     target.Close wdDoNotSaveChanges
-    PdfCollisionProbe = CStr(session.successCount) & "|" & session.processLog
+    PdfCollisionProbe = CStr(session.successCount) & "|" & firstOutput & "|" & session.lastOutputPath
 End Function
 "@)
     $hostDoc.Activate()
@@ -87,7 +89,7 @@ Public Function PdfRaceProbe() As String
     target.Activate
     ConvertActiveDocument session
     target.Close wdDoNotSaveChanges
-    PdfRaceProbe = CStr(session.successCount) & "|" & session.processLog
+    PdfRaceProbe = CStr(session.successCount) & "|" & session.lastOutputPath
 End Function
 "@)
     $hostDoc.Activate()
@@ -105,7 +107,17 @@ Public Function ExistingOpenPdfProbe() As String
     session.updateType = 1
     session.totalFileCount = 1
     ConvertOneFile session, "$root\Report.docx"
-    ExistingOpenPdfProbe = CStr(session.successCount) & "|" & CStr(session.failCount) & "|" & session.processLog
+    ExistingOpenPdfProbe = CStr(session.successCount) & "|" & CStr(session.failCount) & "|" & Join(session.reportRows(1), "|")
+End Function
+
+Public Function PdfWorkbookProbe() As String
+    Dim session As ConvertSession
+    Set session.fso = CreateObject("Scripting.FileSystemObject")
+    session.updateType = 1
+    session.totalFileCount = 2
+    ConvertOneFile session, "$root\Report.docx"
+    ConvertOneFile session, "$root\missing.docx"
+    PdfWorkbookProbe = SavePdfReport(session, "WYSIWYG", "$root\summary.xlsx")
 End Function
 "@)
     $existingDoc=$word.Documents.Open([string](Join-Path $root 'Report.docx'))
@@ -122,6 +134,30 @@ End Function
     Assert-True ($word.Documents.Count -eq $countBefore) 'Batch export must not close a user-owned open document'
     Assert-True ($existingDoc.Content.Text -eq $pendingText -and -not $existingDoc.Saved) 'Batch export must preserve unsaved user edits'
     Assert-True ($lockedField.Locked -and -not $unlockedField.Locked) 'Batch export must restore original user field locks'
+    if ($null -ne [Type]::GetTypeFromProgID('Excel.Application')) {
+        $reportPath = [string]$word.Run('PdfWorkbookProbe')
+        $excel = New-Object -ComObject Excel.Application
+        $book = $null
+        try {
+            $book = $excel.Workbooks.Open($reportPath, 0, $true)
+            $sheet = $book.Worksheets.Item(1)
+            $filtered = $sheet.AutoFilter.Range
+            Assert-True ($book.FileFormat -eq 51 -and $filtered.Address() -eq '$A$3:$E$5') 'Saved XLSX must filter both source files'
+            $values = $filtered.Value2
+            Assert-True ($sheet.Range('A1').Value2.Contains('WYSIWYG')) 'Summary must retain the selected conversion option'
+            Assert-True ($values[2,1] -eq 'Report.docx' -and $values[2,4] -eq (Join-Path $root 'Report.docx')) 'Source name and full path must be preserved'
+            Assert-True ((Test-Path -LiteralPath $values[2,5] -PathType Leaf) -and ($values[2,5] -ne $existing)) 'Workbook must identify the actual collision-safe PDF path'
+            Assert-True ($values[3,1] -eq 'missing.docx' -and $values[3,3] -and -not $values[3,5]) 'A failed export must have a reason and no published path'
+            Assert-True ($values[2,2] -ne $values[3,2]) 'Success and failure must be distinct filter values'
+            $null = $filtered.AutoFilter(2, ($values[3,2]))
+            Assert-True ($sheet.Rows.Item(4).Hidden -and -not $sheet.Rows.Item(5).Hidden) 'Filtering failures must hide successful exports'
+        } finally {
+            if ($null -ne $book) { $book.Close($false) }
+            $excel.Quit()
+            [void][Runtime.InteropServices.Marshal]::ReleaseComObject($excel)
+        }
+        Write-Host 'PASS batch PDF XLSX export and result filter'
+    } else { Write-Host 'SKIP PDF workbook round trip (Excel unavailable)' }
     $code=$component.CodeModule.Lines(1,$component.CodeModule.CountOfLines)
     $code=[regex]::Replace($code,'(?ms)^Private Sub SafeExportAsPDF\(.*?^End Sub',@'
 Private Sub SafeExportAsPDF(doc As Document, ByRef pdfFileName As String)

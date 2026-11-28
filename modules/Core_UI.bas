@@ -82,3 +82,69 @@ Public Sub ShowBatchProgress(ByVal currentIndex As Long, _
                              ByVal itemLabel As String)
     Application.StatusBar = "正在处理 [" & currentIndex & "/" & totalCount & "] " & itemLabel
 End Sub
+
+Public Function SaveBatchXlsxReport(ByVal reportTitle As String, ByVal summary As String, _
+                                    ByVal headings As Variant, ByVal rows As Collection, _
+                                    Optional ByVal outputPath As String = "") As String
+    Const xlWBATWorksheet As Long = -4167
+    Const xlOpenXMLWorkbook As Long = 51
+    Dim excelApp As Object, workbook As Object, sheet As Object, details As Object
+    Dim selected As Variant, entry As Variant, values() As Variant
+    Dim columnCount As Long, rowIndex As Long, columnIndex As Long
+    Dim failure As String
+
+    On Error GoTo Failed
+    Set excelApp = CreateObject("Excel.Application")
+    If Len(outputPath) = 0 Then
+        excelApp.Visible = True
+        selected = excelApp.GetSaveAsFilename(reportTitle & "_" & Format$(Now, "yyyymmdd_hhnnss") & ".xlsx", _
+            "Excel 工作簿 (*.xlsx),*.xlsx", 1, "保存" & reportTitle)
+        If VarType(selected) = vbBoolean Then GoTo Finish
+        outputPath = CStr(selected)
+        If LCase$(Right$(outputPath, 5)) <> ".xlsx" Then outputPath = outputPath & ".xlsx"
+    End If
+
+    Set workbook = excelApp.Workbooks.Add(xlWBATWorksheet)
+    Set sheet = workbook.Worksheets(1)
+    sheet.Name = reportTitle
+    columnCount = UBound(headings) + 1
+    ReDim values(1 To rows.Count + 1, 1 To columnCount)
+    rowIndex = 1
+    For columnIndex = 1 To columnCount
+        values(1, columnIndex) = headings(columnIndex - 1)
+    Next columnIndex
+    For Each entry In rows
+        rowIndex = rowIndex + 1
+        For columnIndex = 1 To columnCount
+            values(rowIndex, columnIndex) = entry(columnIndex - 1)
+        Next columnIndex
+    Next entry
+
+    sheet.Range("A1").Resize(1, columnCount).Merge
+    sheet.Range("A1").Value2 = summary
+    sheet.Range("A2").Value2 = "报告时间 " & Format$(Now, "yyyy-mm-dd hh:nn:ss")
+    Set details = sheet.Range("A3").Resize(rowIndex, columnCount)
+    details.NumberFormat = "@"
+    details.Value2 = values
+    details.Rows(1).Font.Bold = True
+    details.AutoFilter
+    details.ColumnWidth = 60
+    details.Columns(1).ColumnWidth = 32
+    details.Columns(2).ColumnWidth = 16
+    details.Columns(3).ColumnWidth = 44
+    details.WrapText = True
+    details.Rows.AutoFit
+    workbook.SaveAs outputPath, xlOpenXMLWorkbook
+    SaveBatchXlsxReport = outputPath
+Finish:
+    On Error Resume Next
+    If Not workbook Is Nothing Then workbook.Close False
+    If Not excelApp Is Nothing Then excelApp.Quit
+    On Error GoTo 0
+    If Len(failure) > 0 Then Err.Raise vbObjectError + 1, reportTitle, failure
+    Exit Function
+Failed:
+    failure = "保存 XLSX 报告失败：" & Err.Description
+    If excelApp Is Nothing Then failure = "无法启动 Microsoft Excel，请确认已安装桌面版 Excel。"
+    Resume Finish
+End Function

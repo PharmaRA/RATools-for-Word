@@ -10,10 +10,12 @@ Private Const DIALOG_TITLE As String = "批量检测高亮内容"
 
 Sub BatchDetectHighlights()
     Dim userChoice As String
-    Dim reportDoc As Document
-    Dim doc As Document
     Dim targetFiles As Collection
-    Dim filePath As Variant
+    Dim reportRows As New Collection
+    Dim reportChoice As VbMsgBoxResult
+    Dim reportPath As String, summary As String
+    Dim filePath As Variant, entry As Variant
+    Dim hitCount As Long, clearCount As Long, errorCount As Long
     Dim folderPath As String
     Dim startTime As Double
     Dim firstHighlight As Range
@@ -66,16 +68,96 @@ Sub BatchDetectHighlights()
         Exit Sub
     End If
 
+    reportChoice = MsgBox("选择批量检测报告格式：" & vbCrLf & _
+        "是：XLSX，可按检测结果筛选（默认）" & vbCrLf & _
+        "否：Word，可双击跳转到第一处高亮", vbYesNoCancel + vbQuestion, DIALOG_TITLE)
+    If reportChoice = vbCancel Then
+        Application.StatusBar = False
+        Exit Sub
+    End If
+
     BeginBatchUI
     On Error GoTo ErrH
     startTime = Timer
 
-    ' 创建报告文档
+    For Each filePath In targetFiles
+        ShowBatchProgress reportRows.Count + 1, targetFiles.Count, CStr(filePath)
+        entry = InspectHighlightFile(CStr(filePath))
+        reportRows.Add entry
+        Select Case entry(1)
+            Case "包含高亮": hitCount = hitCount + 1
+            Case "无": clearCount = clearCount + 1
+            Case Else: errorCount = errorCount + 1
+        End Select
+    Next filePath
+    EndBatchUI
+    On Error GoTo ReportError
+
+    summary = "共 " & reportRows.Count & " 个文件，包含高亮 " & hitCount & _
+        "，无高亮 " & clearCount & "，未能检测 " & errorCount
+    If reportChoice = vbYes Then
+        reportPath = SaveBatchXlsxReport("高亮检测报告", summary, _
+            Array("文件名", "检测结果", "命中摘要或错误原因", "文件位置"), reportRows)
+        If Len(reportPath) = 0 Then Exit Sub
+        MsgBox summary & vbCrLf & "报告已保存到：" & vbCrLf & reportPath, vbInformation, DIALOG_TITLE
+    Else
+        ShowHighlightWordReport reportRows
+        MsgBox "检测完成！共扫描 " & targetFiles.Count & " 个文件。" & vbCrLf & _
+            "耗时 " & Format(Timer - startTime, "0.00") & " 秒。", vbInformation, DIALOG_TITLE
+    End If
+    Exit Sub
+
+ErrH:
+    EndBatchUI
+    MsgBox "检测过程出错：" & Err.Description, vbCritical, DIALOG_TITLE
+    Exit Sub
+ReportError:
+    MsgBox Err.Description, vbExclamation, DIALOG_TITLE
+End Sub
+
+Private Function InspectHighlightFile(ByVal filePath As String) As Variant
+    Dim doc As Document, hit As Range
+    Dim wasAlreadyOpen As Boolean
+    Dim status As String, reason As String, closeError As String
+
+    On Error GoTo Failed
+    Set doc = SafeOpenDocument(filePath, True, wasAlreadyOpen, reason)
+    If doc Is Nothing Or Len(reason) > 0 Then
+        status = "无法打开文件"
+        If Len(reason) = 0 Then reason = "Word 未能打开文件。"
+    ElseIf TryFindFirstHighlight(doc, hit, reason) Then
+        status = "包含高亮"
+        reason = GetHighlightSummary(hit)
+    ElseIf Len(reason) > 0 Then
+        status = "检测失败"
+    Else
+        status = "无"
+        reason = "--"
+    End If
+Finish:
+    If Not wasAlreadyOpen And Not doc Is Nothing Then
+        If Not CloseDocumentQuietly(doc, False, closeError) Then
+            status = "检测失败"
+            reason = reason & " 关闭失败：" & closeError
+        End If
+    End If
+    InspectHighlightFile = Array(Mid$(filePath, InStrRev(Replace(filePath, "/", "\"), "\") + 1), _
+        status, reason, filePath)
+    Exit Function
+Failed:
+    status = "检测失败"
+    reason = Err.Description
+    Resume Finish
+End Function
+
+Private Sub ShowHighlightWordReport(ByVal reportRows As Collection)
+    Dim reportDoc As Document, tbl As Table, buttonRange As Range
+    Dim entry As Variant, rowIndex As Long
     Set reportDoc = Documents.Add
     With reportDoc.Content
         .InsertAfter "突出显示颜色检测报告" & vbCrLf
         .InsertAfter "检测时间: " & Now & vbCrLf
-        .InsertAfter "总计文件: " & targetFiles.count & vbCrLf & vbCrLf
+        .InsertAfter "总计文件: " & reportRows.Count & vbCrLf & vbCrLf
         .ParagraphFormat.Alignment = wdAlignParagraphCenter
         .Font.Bold = True
         .Font.Size = 14
@@ -83,7 +165,6 @@ Sub BatchDetectHighlights()
     End With
 
     ' 创建表格表头
-    Dim tbl As Table
     Set tbl = reportDoc.Tables.Add(Range:=reportDoc.Characters.Last, NumRows:=1, NumColumns:=4)
     tbl.Borders.Enable = True
     tbl.Cell(1, 1).Range.Text = "文件路径"
@@ -91,89 +172,26 @@ Sub BatchDetectHighlights()
     tbl.Cell(1, 3).Range.Text = "命中内容"
     tbl.Cell(1, 4).Range.Text = "定位"
 
-    Dim hasHighlight As Boolean
-    Dim buttonRange As Range
-    Dim openError As String
-    Dim wasAlreadyOpen As Boolean
-    Dim fileIndex As Long
-
-    For Each filePath In targetFiles
-        ' 每个文件重置所有状态，避免检测异常时沿用上一文件的检测结果
-        Set doc = Nothing
-        Set firstHighlight = Nothing
-        hasHighlight = False
-        openError = ""
-        detectionError = ""
-        wasAlreadyOpen = False
-
-        fileIndex = fileIndex + 1
-        ShowBatchProgress fileIndex, targetFiles.count, CStr(filePath)
-
-        Set doc = SafeOpenDocument(CStr(filePath), True, wasAlreadyOpen, openError)
-
+    For Each entry In reportRows
         tbl.Rows.Add
-
-        If doc Is Nothing Or Len(openError) > 0 Then
-            tbl.Cell(tbl.Rows.count, 1).Range.Text = filePath
-            tbl.Cell(tbl.Rows.count, 2).Range.Text = "无法打开文件"
-            tbl.Cell(tbl.Rows.count, 2).Range.Font.Color = wdColorGray50
-            If Len(openError) > 0 Then
-                tbl.Cell(tbl.Rows.count, 3).Range.Text = openError
-            Else
-                tbl.Cell(tbl.Rows.count, 3).Range.Text = "未知错误"
-            End If
-            tbl.Cell(tbl.Rows.count, 4).Range.Text = "--"
+        rowIndex = tbl.Rows.Count
+        tbl.Cell(rowIndex, 2).Range.Text = entry(1)
+        tbl.Cell(rowIndex, 3).Range.Text = entry(2)
+        If entry(1) = "包含高亮" Then
+            reportDoc.Hyperlinks.Add Anchor:=tbl.Cell(rowIndex, 1).Range, Address:=CStr(entry(3)), TextToDisplay:=CStr(entry(3))
+            tbl.Cell(rowIndex, 2).Range.Font.Color = wdColorRed
+            tbl.Cell(rowIndex, 2).Range.Font.Bold = True
+            Set buttonRange = tbl.Cell(rowIndex, 4).Range.Duplicate
+            buttonRange.MoveEnd Unit:=wdCharacter, Count:=-1
+            reportDoc.Fields.Add Range:=buttonRange, Type:=wdFieldMacroButton, _
+                Text:="JumpToHighlightFromReport 双击跳转", PreserveFormatting:=False
         Else
-            hasHighlight = TryFindFirstHighlight(doc, firstHighlight, detectionError)
-
-            If Len(detectionError) > 0 Then
-                tbl.Cell(tbl.Rows.count, 1).Range.Text = filePath
-                tbl.Cell(tbl.Rows.count, 2).Range.Text = "检测失败"
-                tbl.Cell(tbl.Rows.count, 2).Range.Font.Color = wdColorGray50
-                tbl.Cell(tbl.Rows.count, 3).Range.Text = detectionError
-                tbl.Cell(tbl.Rows.count, 4).Range.Text = "--"
-            ElseIf hasHighlight Then
-                ' 有高亮：附加超链接并提示颜色标记
-                reportDoc.Hyperlinks.Add Anchor:=tbl.Cell(tbl.Rows.count, 1).Range, _
-                                         Address:=filePath, _
-                                         TextToDisplay:=filePath
-
-                tbl.Cell(tbl.Rows.count, 2).Range.Text = "包含高亮"
-                tbl.Cell(tbl.Rows.count, 2).Range.Font.Color = wdColorRed
-                tbl.Cell(tbl.Rows.count, 2).Range.Font.Bold = True
-                tbl.Cell(tbl.Rows.count, 3).Range.Text = GetHighlightSummary(firstHighlight)
-                tbl.Cell(tbl.Rows.count, 4).Range.Text = ""
-                Set buttonRange = tbl.Cell(tbl.Rows.count, 4).Range.Duplicate
-                buttonRange.MoveEnd Unit:=wdCharacter, count:=-1
-                reportDoc.Fields.Add Range:=buttonRange, _
-                                     Type:=wdFieldMacroButton, _
-                                     Text:="JumpToHighlightFromReport 双击跳转", _
-                                     PreserveFormatting:=False
-            Else
-                ' 无高亮：仅显示文本路径
-                tbl.Cell(tbl.Rows.count, 1).Range.Text = filePath
-
-                tbl.Cell(tbl.Rows.count, 2).Range.Text = "无"
-                tbl.Cell(tbl.Rows.count, 2).Range.Font.Color = wdColorGreen
-                tbl.Cell(tbl.Rows.count, 3).Range.Text = "--"
-                tbl.Cell(tbl.Rows.count, 4).Range.Text = "--"
-            End If
+            tbl.Cell(rowIndex, 1).Range.Text = entry(3)
+            tbl.Cell(rowIndex, 2).Range.Font.Color = IIf(entry(1) = "无", wdColorGreen, wdColorGray50)
+            tbl.Cell(rowIndex, 4).Range.Text = "--"
         End If
-
-        ' 本过程打开的只读副本关闭；用户已打开的文档保持原状
-        If Not wasAlreadyOpen Then CloseDocumentQuietly doc, False
-    Next filePath
-
-    EndBatchUI
+    Next entry
     tbl.AutoFitBehavior wdAutoFitWindow
-
-    MsgBox "检测完成！共扫描 " & targetFiles.count & " 个文件。" & vbCrLf & _
-           "耗时 " & Format(Timer - startTime, "0.00") & " 秒。", vbInformation, DIALOG_TITLE
-    Exit Sub
-
-ErrH:
-    EndBatchUI
-    MsgBox "检测过程出错：" & Err.Description, vbCritical, DIALOG_TITLE
 End Sub
 
 ' 从批量检测报告的当前行读取文件路径，打开文档并定位到第一处高亮。
