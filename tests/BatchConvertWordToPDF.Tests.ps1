@@ -31,7 +31,7 @@ Assert-True ($moduleText.Contains('Private Const CONVERT_OPT_FULL_TOC As String 
     "Module should define CONVERT_OPT_FULL_TOC as option 3."
 Assert-True ($moduleText.Contains("Public Sub SetAllFieldsLocked(doc As Document, ByVal lockState As Boolean)")) `
     "Module should implement SetAllFieldsLocked helper."
-Assert-True ($moduleText.Contains("Private Function ChooseConvertOption(ByVal dialogTitle As String) As String")) `
+Assert-True ($moduleText.Contains("Private Function ChooseConvertOption(ByVal dialogTitle As String, _")) `
     "Module should implement ChooseConvertOption dialog."
 Assert-True ($moduleText.Contains("SetAllFieldsLocked doc, True")) `
     "Module should lock fields before WYSIWYG export."

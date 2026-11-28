@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 Import-Module (Join-Path $repo 'scripts\RATools.Build.psm1') -Force
 $root = Join-Path (Join-Path $repo 'backups') ('RATools_PdfSafety_' + [guid]::NewGuid().ToString('N'))
@@ -160,7 +160,7 @@ End Function
     } else { Write-Host 'SKIP PDF workbook round trip (Excel unavailable)' }
     $code=$component.CodeModule.Lines(1,$component.CodeModule.CountOfLines)
     $code=[regex]::Replace($code,'(?ms)^Private Sub SafeExportAsPDF\(.*?^End Sub',@'
-Private Sub SafeExportAsPDF(doc As Document, ByRef pdfFileName As String)
+Private Sub SafeExportAsPDF(doc As Document, ByRef pdfFileName As String, Optional ByVal includeMarkup As Boolean = False)
     Err.Raise vbObjectError + 2502, , "Injected existing document export failure"
 End Sub
 '@)

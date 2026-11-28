@@ -23,6 +23,7 @@ Private Type ConvertSession
     lastOutputPath As String
     cloudOutputFolder As String
     cloudOutputChosen As Boolean
+    includeRevisionMarks As Boolean
     successCount As Long
     failCount As Long
     totalFileCount As Long
@@ -56,7 +57,7 @@ Sub BatchConvertWordToPDF()
     If modeInput = "" Then Exit Sub
 
     ' 第二步：选择转换选项（1=所见即所得，2=仅刷新页码，3=刷新整个目录）
-    optionInput = ChooseConvertOption(DIALOG_TITLE)
+    optionInput = ChooseConvertOption(DIALOG_TITLE, session.includeRevisionMarks)
     If optionInput = "" Then Exit Sub
 
     Select Case optionInput
@@ -151,19 +152,24 @@ End Sub
 Private Function SavePdfReport(ByRef session As ConvertSession, ByVal optionDesc As String, _
                                Optional ByVal outputPath As String = "") As String
     SavePdfReport = SaveBatchXlsxReport("PDF转换报告", _
-        "成功 " & session.successCount & "，失败 " & session.failCount & "。转换选项：" & optionDesc, _
+        "成功 " & session.successCount & "，失败 " & session.failCount & "。转换选项：" & optionDesc & _
+        IIf(session.includeRevisionMarks, "；包含修订标记", "；不含修订标记"), _
         Array("文件名", "转换结果", "问题摘要", "源文件位置", "PDF 输出位置"), session.reportRows, outputPath)
 End Function
 
 ' ==================== 转换选项选择对话框 ====================
-Private Function ChooseConvertOption(ByVal dialogTitle As String) As String
+Private Function ChooseConvertOption(ByVal dialogTitle As String, _
+                                     Optional ByRef includeMarkup As Boolean = False) As String
     Dim dlg As Object
+    Dim answer As VbMsgBoxResult
 
+    includeMarkup = False
     On Error GoTo FallbackInputBox
     Set dlg = VBA.UserForms.Add("frmBatchMode")
     dlg.InitPdfOptions dialogTitle
     dlg.Show vbModal
     ChooseConvertOption = dlg.SelectedMode
+    If Len(ChooseConvertOption) > 0 Then includeMarkup = dlg.IncludeRevisionMarks
     Unload dlg
     Exit Function
 
@@ -171,7 +177,15 @@ FallbackInputBox:
     On Error Resume Next
     If Not dlg Is Nothing Then Unload dlg
     On Error GoTo 0
+    includeMarkup = False
     ChooseConvertOption = ChooseConvertOptionLegacy(dialogTitle)
+    Select Case ChooseConvertOption
+        Case CONVERT_OPT_WYSIWYG, CONVERT_OPT_PAGE_ONLY, CONVERT_OPT_FULL_TOC
+            answer = MsgBox("导出时包含修订标记？" & vbCrLf & "标记可能包含批注，不接受或拒绝源文档修订。", _
+                            vbYesNoCancel + vbQuestion + vbDefaultButton2, dialogTitle)
+            If answer = vbCancel Then ChooseConvertOption = vbNullString
+            includeMarkup = (answer = vbYes)
+    End Select
 End Function
 
 ' 与范围选择保持一致：仅导入宏、缺少窗体时使用原生输入框。
@@ -257,7 +271,7 @@ Private Sub ConvertActiveDocument(ByRef session As ConvertSession)
         RefreshTableOfContents doc, 1
     End If
 
-    SafeExportAsPDF doc, pdfFileName
+    SafeExportAsPDF doc, pdfFileName, session.includeRevisionMarks
 
     If Not RestoreFieldLockStates(fieldStates) Then
         Err.Raise vbObjectError + 2301, , "PDF 已导出，但部分域的原始锁定状态无法恢复，请检查文档。"
@@ -335,7 +349,7 @@ Private Sub ConvertOneFile(ByRef session As ConvertSession, ByVal filePath As St
         RefreshTableOfContents doc, 1
     End If
 
-    SafeExportAsPDF doc, pdfFileName
+    SafeExportAsPDF doc, pdfFileName, session.includeRevisionMarks
 
     publishedPath = pdfFileName
     If wasAlreadyOpen Then
@@ -509,7 +523,8 @@ Private Function AvailablePdfPath(ByVal fso As Object, ByVal preferredPath As St
     AvailablePdfPath = candidate
 End Function
 
-Private Sub SafeExportAsPDF(doc As Document, ByRef pdfFileName As String)
+Private Sub SafeExportAsPDF(doc As Document, ByRef pdfFileName As String, _
+                            Optional ByVal includeMarkup As Boolean = False)
     Dim fso As Object
     Dim reservation As Object
     Dim tempPdf As String
@@ -521,6 +536,7 @@ Private Sub SafeExportAsPDF(doc As Document, ByRef pdfFileName As String)
     Dim errorNumber As Long
     Dim errorDescription As String
     Dim shell As Object
+    Dim exportItem As WdExportItem
 
     On Error GoTo Failed
     Set fso = CreateObject("Scripting.FileSystemObject")
@@ -536,11 +552,14 @@ Private Sub SafeExportAsPDF(doc As Document, ByRef pdfFileName As String)
     doc.Repaginate
     Application.ScreenUpdating = True
     DoEvents
+    exportItem = wdExportDocumentContent
+    If includeMarkup Then exportItem = wdExportDocumentWithMarkup
     doc.ExportAsFixedFormat _
         OutputFileName:=tempPdf, _
         ExportFormat:=wdExportFormatPDF, _
         OpenAfterExport:=False, _
         OptimizeFor:=wdExportOptimizeForPrint, _
+        Item:=exportItem, _
         CreateBookmarks:=wdExportCreateHeadingBookmarks, _
         DocStructureTags:=True
 

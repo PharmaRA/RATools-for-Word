@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 Import-Module (Join-Path $repo 'scripts\RATools.Build.psm1') -Force
 Add-Type -AssemblyName Microsoft.VisualBasic
@@ -58,7 +58,7 @@ End Function
     Write-Host 'PASS successful real PDF export restores mixed field states'
     $code = $component.CodeModule.Lines(1,$component.CodeModule.CountOfLines)
     $code = [regex]::Replace($code,'(?ms)^Private Sub SafeExportAsPDF\(.*?^End Sub', @'
-Private Sub SafeExportAsPDF(doc As Document, ByRef pdfFileName As String)
+Private Sub SafeExportAsPDF(doc As Document, ByRef pdfFileName As String, Optional ByVal includeMarkup As Boolean = False)
     Err.Raise vbObjectError + 2401, , "Injected export failure"
 End Sub
 '@)
@@ -70,7 +70,7 @@ End Sub
     Write-Host 'PASS failed export restores mixed field states and preserves error'
     $code = $component.CodeModule.Lines(1,$component.CodeModule.CountOfLines)
     $code = [regex]::Replace($code,'(?ms)^Private Sub SafeExportAsPDF\(.*?^End Sub', @'
-Private Sub SafeExportAsPDF(doc As Document, ByRef pdfFileName As String)
+Private Sub SafeExportAsPDF(doc As Document, ByRef pdfFileName As String, Optional ByVal includeMarkup As Boolean = False)
     Err.Raise 5124, , "Injected mapped export error"
 End Sub
 '@)

@@ -40,6 +40,8 @@ Private WithEvents m_BtnOk As MSForms.CommandButton
 Private WithEvents m_BtnCancel As MSForms.CommandButton
 Private m_FlatOk As clsFlatButton
 Private m_FlatCancel As clsFlatButton
+Private m_ChkIncludeMarkup As MSForms.CheckBox
+Private m_LblMarkupHint As MSForms.Label
 
 Private Sub UserForm_Initialize()
     Me.Caption = "选择处理范围"
@@ -71,6 +73,11 @@ Public Sub InitDialog(ByVal dialogTitle As String, _
             m_CurrentMode = "1"
     End Select
     m_Result = vbNullString
+    Me.Height = 264
+    m_ChkIncludeMarkup.Value = False
+    m_ChkIncludeMarkup.Visible = False
+    m_LblMarkupHint.Visible = False
+    LayoutDialogButtons
     ApplyTheme
 End Sub
 
@@ -84,7 +91,15 @@ Public Sub InitPdfOptions(ByVal dialogTitle As String)
     m_Descs(2).Caption = "仅更新目录页码，保留目录排版与文本"
     m_Titles(3).Caption = "刷新整个目录"
     m_Descs(3).Caption = "更新目录全部标题与页码"
+    Me.Height = 312
+    m_ChkIncludeMarkup.Visible = True
+    m_LblMarkupHint.Visible = True
+    LayoutDialogButtons
 End Sub
+
+Public Property Get IncludeRevisionMarks() As Boolean
+    IncludeRevisionMarks = (Len(m_Result) > 0 And m_ChkIncludeMarkup.Value = True)
+End Property
 
 Public Property Get SelectedMode() As String
     SelectedMode = m_Result
@@ -195,6 +210,31 @@ Private Sub BuildControls()
         End Select
     Next i
 
+    Set m_ChkIncludeMarkup = Me.Controls.Add("Forms.CheckBox.1", "chkIncludeMarkup", True)
+    With m_ChkIncludeMarkup
+        .Caption = "导出时包含修订标记"
+        .Move pad, 198, cardW, 18
+        .Font.Name = ThemeDefaultFontName()
+        .Font.Size = 9.5
+        .BackStyle = fmBackStyleTransparent
+        .SpecialEffect = fmSpecialEffectFlat
+        .TripleState = False
+        .Value = False
+        .TabStop = True
+        .TabIndex = 0
+        .Visible = False
+    End With
+    Set m_LblMarkupHint = Me.Controls.Add("Forms.Label.1", "lblMarkupHint", True)
+    With m_LblMarkupHint
+        .Caption = "可与任一转换方式搭配；标记可能包含批注。"
+        .Move pad + 16, 220, cardW - 16, 14
+        .Font.Name = ThemeDefaultFontName()
+        .Font.Size = 8.5
+        .BackStyle = fmBackStyleTransparent
+        .WordWrap = False
+        .Visible = False
+    End With
+
     ' 保留离屏 Default / Cancel 原生按钮承接 Enter / Esc 快捷键
     Set m_BtnOk = Me.Controls.Add("Forms.CommandButton.1", "btnOk", True)
     With m_BtnOk
@@ -219,10 +259,18 @@ Private Sub BuildControls()
     m_FlatCancel.MoveTo Me.InsideWidth - pad - 74 - 8 - 66, Me.InsideHeight - 36, 66, 24
 End Sub
 
+Private Sub LayoutDialogButtons()
+    m_FlatOk.MoveTo Me.InsideWidth - 14 - 74, Me.InsideHeight - 36, 74, 24
+    m_FlatCancel.MoveTo Me.InsideWidth - 14 - 74 - 8 - 66, Me.InsideHeight - 36, 66, 24
+End Sub
+
 Public Sub ApplyTheme()
     On Error Resume Next
     ApplyFormBaseTheme Me
     m_LblPrompt.ForeColor = ThemeTextMutedColor()
+    m_ChkIncludeMarkup.ForeColor = ThemeTextPrimaryColor()
+    m_ChkIncludeMarkup.BackColor = ThemeCanvasColor()
+    m_LblMarkupHint.ForeColor = ThemeTextMutedColor()
     RefreshCardStyles
     RefreshHoverButtons m_HoverButtons
     ApplyFormWindowChrome Me.Caption
