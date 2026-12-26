@@ -61,6 +61,7 @@ $qtModuleText = Read-VbaSource "modules\UI_QuickToolbar.bas"
 $hoverClassText = Read-VbaSource "class_modules\clsHoverButton.cls"
 $flatBtnClassText = Read-VbaSource "class_modules\clsFlatButton.cls"
 $macroRowClassText = Read-VbaSource "class_modules\clsMacroListRow.cls"
+$dropdownItemClassText = Read-VbaSource "class_modules\clsFlatDropdownItem.cls"
 
 $frmQuickText = Read-VbaSource "userforms\frmQuickToolbar.frm"
 $frmMacroText = Read-VbaSource "userforms\frmMacroList.frm"
@@ -94,6 +95,7 @@ foreach ($required in @(
     "Public Sub RefreshHoverButtons(",
     "Public Sub ResetHoverButtons(",
     "Public Function ThemeIconFontName() As String",
+    "Public Function ThemePopupBorderColor() As Long",
     "Public Sub ClearHoverButtons("
 )) {
     Assert-Contains $themeText $required "UI_Theme missing expected element: $required"
@@ -132,6 +134,16 @@ foreach ($required in @(
     Assert-Contains $macroRowClassText $required "clsMacroListRow missing expected element: $required"
 }
 
+foreach ($required in @(
+    "Public WithEvents m_Hit As MSForms.Label",
+    "Public Sub Init(",
+    "Public Sub SetSelected(",
+    "Public Sub Dispose()",
+    "OnDropdownItemClick"
+)) {
+    Assert-Contains $dropdownItemClassText $required "clsFlatDropdownItem missing expected element: $required"
+}
+
 # --- 全部 6 个 UserForm 统一接线主题、扁平按钮与 Win11 外观 ---
 $forms = @{
     "frmQuickToolbar"     = $frmQuickText
@@ -160,6 +172,10 @@ Assert-Contains $frmMacroText "lblMacroCaption" "frmMacroList should render Appl
 Assert-Contains $frmMacroText "bgKeyEnter" "frmMacroList should style Enter keycap border."
 Assert-Contains $frmMacroText "bgKeyEsc" "frmMacroList should style Esc keycap border."
 Assert-Contains $frmBatchText "lblAccentBar" "frmBatchMode should render active left accent bars."
+Assert-Contains $frmCaptionText "clsFlatDropdownItem" "frmCaptionReference should use clsFlatDropdownItem custom flat dropdown rows."
+Assert-Contains $frmCaptionText "AttachMacroListWheel" "frmCaptionReference should attach wheel scrolling when dropdown opens."
+Assert-Contains $frmCaptionText "lblHintAccent" "frmCaptionReference should render left accent bar on hint callout card."
+Assert-Contains $frmCaptionText "txtNewLabel" "frmCaptionReference should provide inline new-label input."
 
 # --- frmBatchMode 资源与 Core_UI 接入 ---
 $batchFrx = Join-Path $repoRoot "userforms\frmBatchMode.frx"

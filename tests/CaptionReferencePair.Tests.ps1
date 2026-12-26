@@ -19,8 +19,10 @@ try {
         $hostDoc = $word.Documents.Add()
         [void]$hostDoc.VBProject.VBComponents.Import((Join-Path $repoRoot 'modules/Core_Window.bas'))
         [void]$hostDoc.VBProject.VBComponents.Import((Join-Path $repoRoot 'modules/UI_Theme.bas'))
+        [void]$hostDoc.VBProject.VBComponents.Import((Join-Path $repoRoot 'modules/UI_MacroListScroll.bas'))
         [void]$hostDoc.VBProject.VBComponents.Import((Join-Path $repoRoot 'class_modules/clsHoverButton.cls'))
         [void]$hostDoc.VBProject.VBComponents.Import((Join-Path $repoRoot 'class_modules/clsFlatButton.cls'))
+        [void]$hostDoc.VBProject.VBComponents.Import((Join-Path $repoRoot 'class_modules/clsFlatDropdownItem.cls'))
         [void]$hostDoc.VBProject.VBComponents.Import($modulePath)
         [void]$hostDoc.VBProject.VBComponents.Import($formPath)
         [void]$hostDoc.VBProject.VBComponents.Import((Join-Path $repoRoot 'modules/Macro_PasteRelinkCrossReference.bas'))
@@ -341,6 +343,70 @@ Failed:
     doc.Close wdDoNotSaveChanges
 End Function
 
+Public Function TestCaptionPairFormFlatDropdownUI() As String
+    Dim doc As Document, ui As frmCaptionReference, labelsBefore As Long
+    Dim targetIdx As Long, targetName As String
+    On Error GoTo Failed
+    Set doc = Documents.Add
+    labelsBefore = CaptionLabels.Count
+    Set ui = New frmCaptionReference
+    ui.SetInsertionPoint doc.Range(0, 0)
+    Check Not ui.Controls("cboLabel").Visible, "Native ComboBox must stay hidden behind flat trigger"
+    Check ui.Controls("lblSelectedLabel").Caption = CStr(ui.Controls("cboLabel").Value), "Flat trigger must display active label"
+    Check Not ui.IsDropdownOpen, "Dropdown must start closed"
+    Check Not ui.Controls("frmLabelPopup").Visible, "Popup frame must start hidden"
+
+    ui.OpenDropdown
+    Check ui.IsDropdownOpen, "OpenDropdown must mark dropdown open"
+    Check ui.Controls("frmLabelPopup").Visible, "OpenDropdown must show popup frame"
+    Check ui.Controls("lblLabelChevron").Caption = ChrW$(&HE70E), "Open dropdown must flip chevron upward"
+    Check Not ui.Controls("btnGenerate").Default, "Open dropdown must suspend Default submit on Enter"
+    Check Not ui.Controls("btnCancel").Cancel, "Open dropdown must suspend Cancel close on Esc"
+
+    targetIdx = 0
+    If ui.Controls("cboLabel").ListIndex = 0 And ui.Controls("cboLabel").ListCount > 1 Then targetIdx = 1
+    targetName = CStr(ui.Controls("cboLabel").List(targetIdx))
+    ui.OnDropdownItemClick targetIdx
+    Check Not ui.IsDropdownOpen, "Clicking dropdown item must close popup"
+    Check CStr(ui.Controls("cboLabel").Value) = targetName, "Clicking dropdown item must sync hidden ComboBox"
+    Check ui.Controls("lblSelectedLabel").Caption = targetName, "Clicking dropdown item must update trigger text"
+    Check ui.Controls("btnGenerate").Default And ui.Controls("btnCancel").Cancel, "Closing dropdown must restore Enter/Esc semantics"
+
+    ui.EnterNewLabelMode
+    Check ui.IsNewLabelMode, "EnterNewLabelMode must activate inline new-label editor"
+    Check ui.Controls("txtNewLabel").Visible, "Inline new-label TextBox must be visible"
+    Check Not ui.Controls("bgLabel").Visible, "Dropdown trigger must hide during inline creation"
+    ui.Controls("txtNewLabel").Text = "InlineDraftLabel"
+    ui.OnFlatButtonClick "new_label_ok"
+    Check Not ui.IsNewLabelMode, "Confirming inline label must exit inline mode"
+    Check CStr(ui.Controls("cboLabel").Value) = "InlineDraftLabel", "Inline label must be selected in ComboBox"
+    Check ui.Controls("lblSelectedLabel").Caption = "InlineDraftLabel", "Inline label must appear in flat trigger"
+    Check CaptionLabels.Count = labelsBefore, "Inline new label must stay staged until Generate"
+
+    ui.EnterNewLabelMode
+    ui.Controls("txtNewLabel").Text = "DiscardedInlineLabel"
+    ui.OnFlatButtonClick "new_label_cancel"
+    Check Not ui.IsNewLabelMode, "Cancelling inline editor must restore selector mode"
+    Check ui.Controls("lblSelectedLabel").Caption = "InlineDraftLabel", "Cancelling inline editor must keep previous selection"
+
+    SetThemeOverrideForTest "dark"
+    ui.ApplyTheme
+    SetThemeOverrideForTest "light"
+    ui.ApplyTheme
+    SetThemeOverrideForTest ""
+
+    Unload ui
+    doc.Close wdDoNotSaveChanges
+    TestCaptionPairFormFlatDropdownUI = "PASS flat dropdown sync, popup state, inline new-label editor and dual theme"
+    Exit Function
+Failed:
+    TestCaptionPairFormFlatDropdownUI = "FAIL " & Err.Description
+    On Error Resume Next
+    SetThemeOverrideForTest ""
+    Unload ui
+    doc.Close wdDoNotSaveChanges
+End Function
+
 Public Function TestCaptionPairFormGenerate() As String
     Dim doc As Document, ui As frmCaptionReference, previousLabel As String, ref As Field
     On Error GoTo Failed
@@ -495,7 +561,7 @@ Failed:
     doc.Close wdDoNotSaveChanges
 End Function
 '@)
-    foreach ($test in @('TestCaptionPairRecoveredLabelDisplay', 'TestCaptionPairRecoveredLabelBoundaries', 'TestCaptionPairGeneration', 'TestCaptionPairFormatting', 'TestCaptionPairInputSafety', 'TestCaptionPairFormCancel', 'TestCaptionPairFormGenerate', 'TestCaptionPairUnsupportedPositions', 'TestCaptionPairNativeNumbering', 'TestCaptionPairOrphanIsolation', 'TestCaptionPairPasteCompatibility', 'TestCaptionPairSequencesAndMoves')) {
+    foreach ($test in @('TestCaptionPairRecoveredLabelDisplay', 'TestCaptionPairRecoveredLabelBoundaries', 'TestCaptionPairGeneration', 'TestCaptionPairFormatting', 'TestCaptionPairInputSafety', 'TestCaptionPairFormCancel', 'TestCaptionPairFormFlatDropdownUI', 'TestCaptionPairFormGenerate', 'TestCaptionPairUnsupportedPositions', 'TestCaptionPairNativeNumbering', 'TestCaptionPairOrphanIsolation', 'TestCaptionPairPasteCompatibility', 'TestCaptionPairSequencesAndMoves')) {
         $result = $word.Run($test)
         Write-Output "$test`: $result"
         if (-not $result.StartsWith('PASS ')) { throw "$test`: $result" }

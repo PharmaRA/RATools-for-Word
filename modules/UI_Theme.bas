@@ -153,6 +153,14 @@ Public Function ThemeBorderColor() As Long
     End If
 End Function
 
+Public Function ThemePopupBorderColor() As Long
+    If IsOfficeDarkTheme() Then
+        ThemePopupBorderColor = RGB(88, 95, 108)
+    Else
+        ThemePopupBorderColor = RGB(184, 194, 208)
+    End If
+End Function
+
 Public Function ThemeAccentColor() As Long
     If IsOfficeDarkTheme() Then
         ThemeAccentColor = RGB(79, 156, 249)
