@@ -104,7 +104,7 @@ Public Function GetMyMacroRegistry() As Variant
     ' 第14个
     items.Add Array("NormalizeScientificTerms", _
                     "标准化科学术语下标", _
-                    "将STD10、Cmax、AUC0-t等常见科学术语中的数字或后缀设置为Word下标格式。")
+                    "将STD10、Cmax、AUC0-t、AUCINF_obs、AUC_%Extrap_obs、Cl_obs、T1/2_z、Vz_obs等常见PK/NCA及科学术语中的数字或后缀设置为Word下标格式，保留原字符且支持表格与含域文档。")
                     
     ' 第15个
     items.Add Array("Wrapper_AcceptFormatRevisions", _
